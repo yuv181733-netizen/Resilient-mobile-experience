@@ -1,0 +1,724 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Resilient Mobile App</title>
+
+<style>
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    font-family: Arial, sans-serif;
+}
+
+body {
+    background: #101827;
+    color: white;
+    padding: 20px;
+}
+
+.container {
+    max-width: 800px;
+    margin: auto;
+}
+
+header {
+    text-align: center;
+    padding: 25px;
+}
+
+header h1 {
+    color: #60a5fa;
+    margin-bottom: 10px;
+}
+
+.status {
+    padding: 12px;
+    border-radius: 8px;
+    text-align: center;
+    margin-bottom: 20px;
+    background: #263449;
+}
+
+.online {
+    color: #4ade80;
+}
+
+.offline {
+    color: #fb923c;
+}
+
+.card {
+    background: #1e293b;
+    padding: 22px;
+    border-radius: 12px;
+    margin-bottom: 20px;
+}
+
+h2 {
+    margin-bottom: 15px;
+    color: #93c5fd;
+}
+
+form {
+    display: flex;
+    gap: 10px;
+}
+
+input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    padding: 13px;
+    border: none;
+    border-radius: 7px;
+    outline: none;
+}
+
+button {
+    padding: 12px 16px;
+    border: none;
+    border-radius: 7px;
+    background: #2563eb;
+    color: white;
+    cursor: pointer;
+    font-weight: bold;
+}
+
+button:hover {
+    background: #1d4ed8;
+}
+
+.actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 15px;
+}
+
+.task {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 13px 0;
+    border-bottom: 1px solid #475569;
+}
+
+.task label {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    overflow-wrap: anywhere;
+}
+
+.completed {
+    text-decoration: line-through;
+    color: #94a3b8;
+}
+
+.delete {
+    background: #dc2626;
+}
+
+.delete:hover {
+    background: #b91c1c;
+}
+
+.info {
+    color: #cbd5e1;
+    margin-top: 12px;
+    font-size: 14px;
+}
+
+#message {
+    margin-top: 15px;
+    color: #4ade80;
+}
+
+.empty {
+    text-align: center;
+    color: #94a3b8;
+    padding: 20px;
+}
+
+@media(max-width: 500px) {
+    form {
+        flex-direction: column;
+    }
+
+    form button {
+        width: 100%;
+    }
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<header>
+    <h1>Resilient Mobile App</h1>
+    <p>Offline Storage & Background Data Sync</p>
+</header>
+
+<div id="networkStatus" class="status">
+    Checking connection...
+</div>
+
+<div class="card">
+
+    <h2>Add New Task</h2>
+
+    <form id="taskForm">
+        <input
+            type="text"
+            id="taskInput"
+            placeholder="Enter your task..."
+            maxlength="140"
+            required
+        >
+
+        <button type="submit">Add Task</button>
+    </form>
+
+    <div class="actions">
+        <button type="button" id="syncButton">
+            Sync Data
+        </button>
+
+        <button type="button" id="notifyButton">
+            Enable Notifications
+        </button>
+    </div>
+
+    <p id="message"></p>
+
+    <p class="info">
+        Tasks are saved locally even when internet is unavailable.
+    </p>
+
+</div>
+
+<div class="card">
+
+    <h2>My Tasks</h2>
+
+    <div id="taskList">
+        <p class="empty">Loading tasks...</p>
+    </div>
+
+</div>
+
+<div class="card">
+
+    <h2>Application Information</h2>
+
+    <p class="info">
+        Local Storage: IndexedDB
+    </p>
+
+    <p class="info">
+        Offline Support: Enabled
+    </p>
+
+    <p class="info">
+        Automatic Sync: Enabled when online
+    </p>
+
+    <p class="info">
+        Notifications: Browser Notification API
+    </p>
+
+</div>
+
+</div>
+
+<script>
+
+const API_URL =
+"https://jsonplaceholder.typicode.com/posts";
+
+const DB_NAME = "ResilientMobileDB";
+const STORE_NAME = "tasks";
+const OUTBOX_NAME = "outbox";
+
+let database;
+
+const taskForm = document.getElementById("taskForm");
+const taskInput = document.getElementById("taskInput");
+const taskList = document.getElementById("taskList");
+const networkStatus = document.getElementById("networkStatus");
+const message = document.getElementById("message");
+
+// DATABASE CONNECTION
+
+function openDatabase() {
+
+    return new Promise((resolve, reject) => {
+
+        const request = indexedDB.open(DB_NAME, 1);
+
+        request.onupgradeneeded = function(event) {
+
+            const db = event.target.result;
+
+            if (!db.objectStoreNames.contains(STORE_NAME)) {
+                db.createObjectStore(STORE_NAME, {
+                    keyPath: "id"
+                });
+            }
+
+            if (!db.objectStoreNames.contains(OUTBOX_NAME)) {
+                db.createObjectStore(OUTBOX_NAME, {
+                    keyPath: "id"
+                });
+            }
+        };
+
+        request.onsuccess = function(event) {
+            resolve(event.target.result);
+        };
+
+        request.onerror = function() {
+            reject(request.error);
+        };
+
+    });
+
+}
+
+// DATABASE OPERATIONS
+
+function databaseOperation(storeName, mode, operation) {
+
+    return new Promise((resolve, reject) => {
+
+        const transaction =
+            database.transaction(storeName, mode);
+
+        const store =
+            transaction.objectStore(storeName);
+
+        let request;
+
+        try {
+            request = operation(store);
+        } catch (error) {
+            reject(error);
+            return;
+        }
+
+        transaction.oncomplete = () => {
+            resolve(request ? request.result : undefined);
+        };
+
+        transaction.onerror = () => {
+            reject(transaction.error);
+        };
+
+    });
+
+}
+
+function getAllTasks() {
+
+    return databaseOperation(
+        STORE_NAME,
+        "readonly",
+        store => store.getAll()
+    );
+
+}
+
+function getPendingTasks() {
+
+    return databaseOperation(
+        OUTBOX_NAME,
+        "readonly",
+        store => store.getAll()
+    );
+
+}
+
+function saveTask(task) {
+
+    return databaseOperation(
+        STORE_NAME,
+        "readwrite",
+        store => store.put(task)
+    );
+
+}
+
+function savePending(task) {
+
+    return databaseOperation(
+        OUTBOX_NAME,
+        "readwrite",
+        store => store.put(task)
+    );
+
+}
+
+function removePending(id) {
+
+    return databaseOperation(
+        OUTBOX_NAME,
+        "readwrite",
+        store => store.delete(id)
+    );
+
+}
+
+// ADD TASK
+
+async function addTask(title) {
+
+    const task = {
+
+        id: crypto.randomUUID(),
+
+        title: title,
+
+        completed: false,
+
+        synced: false,
+
+        updatedAt: Date.now()
+
+    };
+
+    await saveTask(task);
+
+    await savePending(task);
+
+    showMessage("Task saved successfully on this device!");
+
+    await displayTasks();
+
+    if (navigator.onLine) {
+        syncData();
+    }
+
+}
+
+// DISPLAY TASKS
+
+async function displayTasks() {
+
+    const tasks = await getAllTasks();
+
+    taskList.innerHTML = "";
+
+    if (tasks.length === 0) {
+
+        taskList.innerHTML =
+            '<p class="empty">No tasks available.</p>';
+
+        return;
+    }
+
+    tasks.sort((a, b) => b.updatedAt - a.updatedAt);
+
+    tasks.forEach(task => {
+
+        const div = document.createElement("div");
+
+        div.className = "task";
+
+        const label = document.createElement("label");
+
+        const checkbox = document.createElement("input");
+
+        checkbox.type = "checkbox";
+        checkbox.checked = task.completed;
+
+        checkbox.addEventListener("change", async () => {
+
+            task.completed = checkbox.checked;
+            task.updatedAt = Date.now();
+            task.synced = false;
+
+            await saveTask(task);
+            await savePending(task);
+
+            await displayTasks();
+
+            if (navigator.onLine) {
+                syncData();
+            }
+
+        });
+
+        const span = document.createElement("span");
+
+        span.textContent = task.title;
+
+        if (task.completed) {
+            span.classList.add("completed");
+        }
+
+        label.appendChild(checkbox);
+        label.appendChild(span);
+
+        const deleteButton =
+            document.createElement("button");
+
+        deleteButton.textContent = "Delete";
+        deleteButton.className = "delete";
+
+        deleteButton.addEventListener("click", async () => {
+
+            await databaseOperation(
+                STORE_NAME,
+                "readwrite",
+                store => store.delete(task.id)
+            );
+
+            await removePending(task.id);
+
+            displayTasks();
+
+            showMessage("Task deleted.");
+
+        });
+
+        div.appendChild(label);
+        div.appendChild(deleteButton);
+
+        taskList.appendChild(div);
+
+    });
+
+}
+
+// FORM SUBMISSION
+
+taskForm.addEventListener("submit", async function(event) {
+
+    event.preventDefault();
+
+    const title = taskInput.value.trim();
+
+    if (title === "") return;
+
+    await addTask(title);
+
+    taskInput.value = "";
+
+});
+
+// ONLINE / OFFLINE STATUS
+
+function updateNetworkStatus() {
+
+    if (navigator.onLine) {
+
+        networkStatus.textContent = "● Online";
+
+        networkStatus.className = "status online";
+
+    } else {
+
+        networkStatus.textContent = "● Offline";
+
+        networkStatus.className = "status offline";
+
+    }
+
+}
+
+window.addEventListener("online", function() {
+
+    updateNetworkStatus();
+
+    showMessage("Internet restored. Syncing data...");
+
+    syncData();
+
+});
+
+window.addEventListener("offline", function() {
+
+    updateNetworkStatus();
+
+    showMessage("Offline mode enabled. Your data is safe.");
+
+});
+
+// DATA SYNCHRONIZATION
+
+let syncing = false;
+
+async function syncData() {
+
+    if (!navigator.onLine || syncing) return;
+
+    syncing = true;
+
+    try {
+
+        const pendingTasks = await getPendingTasks();
+
+        if (pendingTasks.length === 0) {
+
+            showMessage("All data is synchronized.");
+
+            return;
+        }
+
+        showMessage("Synchronizing data...");
+
+        for (const task of pendingTasks) {
+
+            const response = await fetch(API_URL, {
+
+                method: "POST",
+
+                headers: {
+                    "Content-Type": "application/json"
+                },
+
+                body: JSON.stringify({
+
+                    title: task.title,
+
+                    completed: task.completed,
+
+                    clientId: task.id
+
+                })
+
+            });
+
+            if (!response.ok) {
+
+                throw new Error("Server synchronization failed");
+
+            }
+
+            const currentTasks = await getAllTasks();
+
+            const current = currentTasks.find(
+                item => item.id === task.id
+            );
+
+            if (current && current.updatedAt === task.updatedAt) {
+
+                current.synced = true;
+
+                await saveTask(current);
+
+                await removePending(task.id);
+
+            } else if (!current) {
+
+                await removePending(task.id);
+
+            }
+
+        }
+
+        showMessage("Data synchronization completed!");
+
+        await displayTasks();
+
+    } catch (error) {
+
+        console.error(error);
+
+        showMessage(
+            "Sync failed. Your data is saved locally. Try again later."
+        );
+
+    } finally {
+
+        syncing = false;
+
+    }
+
+}
+
+// MANUAL SYNC
+
+document.getElementById("syncButton")
+.addEventListener("click", syncData);
+
+// NOTIFICATIONS
+
+document.getElementById("notifyButton")
+.addEventListener("click", async function() {
+
+    if (!("Notification" in window)) {
+
+        showMessage("Notifications are not supported.");
+
+        return;
+    }
+
+    const permission =
+        await Notification.requestPermission();
+
+    if (permission === "granted") {
+
+        new Notification("Resilient Mobile App", {
+
+            body: "Notifications enabled successfully!",
+
+        });
+
+        showMessage("Notifications enabled!");
+
+    } else {
+
+        showMessage("Notification permission was not granted.");
+
+    }
+
+});
+
+// MESSAGE
+
+function showMessage(text) {
+
+    message.textContent = text;
+
+}
+
+// APPLICATION START
+
+async function startApplication() {
+
+    try {
+
+        database = await openDatabase();
+
+        updateNetworkStatus();
+
+        await displayTasks();
+
+        if (navigator.onLine) {
+            syncData();
+        }
+
+    } catch (error) {
+
+        console.error(error);
+
+        showMessage("Database error: " + error.message);
+
+    }
+
+}
+
+startApplication();
+
+</script>
+
+</body>
+</html>
+
